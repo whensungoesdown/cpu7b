@@ -446,7 +446,8 @@ module c7bbiu_axi_interface(
                               & (ext_biu_b_id == AXI_WID_LSU)
                               & ~(|ext_biu_b_resp) // bresp should be 0 to indicate no error
                               ;
-   assign axi_write_lsu_fault = (ext_biu_b_id == AXI_WID_LSU) & (|ext_biu_b_resp);
+   // qualified with the handshake: the STB pops an entry on each fault
+   assign axi_write_lsu_fault = b_fin & (ext_biu_b_id == AXI_WID_LSU) & (|ext_biu_b_resp);
    assign axi_write_lsu_fault_code = ext_biu_b_resp;
 
 endmodule
