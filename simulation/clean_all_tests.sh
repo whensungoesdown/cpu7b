@@ -774,3 +774,24 @@ echo "test108_simu_linux_ld.w_tlbr"
 ./clean.sh
 echo ""
 cd ..
+
+cd test109_stb_write_error
+echo "test109_stb_write_error"
+./clean.sh
+echo ""
+cd ..
+
+
+cd test110_stb_ld_fwd
+echo "test110_stb_ld_fwd"
+./clean.sh
+echo ""
+cd ..
+
+
+cd test111_pg_stb_kseq
+echo "test111_pg_stb_kseq"
+./clean.sh
+echo ""
+cd ..
+

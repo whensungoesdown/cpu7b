@@ -1328,3 +1328,39 @@ else
 fi
 echo ""
 cd ..
+
+cd test109_stb_write_error
+echo "test109_stb_write_error"
+if ./simulate.sh | grep "PASS\|RANDOM"; then
+	printf ""
+else
+	printf "Fail!\n"
+	exit
+fi
+echo ""
+cd ..
+
+
+cd test110_stb_ld_fwd
+echo "test110_stb_ld_fwd"
+if ./simulate.sh | grep "PASS\|RANDOM"; then
+	printf ""
+else
+	printf "Fail!\n"
+	exit
+fi
+echo ""
+cd ..
+
+
+cd test111_pg_stb_kseq
+echo "test111_pg_stb_kseq"
+if ./simulate.sh | grep "PASS\|RANDOM"; then
+	printf ""
+else
+	printf "Fail!\n"
+	exit
+fi
+echo ""
+cd ..
+
