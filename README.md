@@ -228,7 +228,7 @@ cpu7b/
 │   ├── c7bcsr/              Control and status registers
 │   ├── c7bbiu/              Bus interface unit
 │   ├── alu.v, branch.v,
-│   │   mul64x64.v, div.v    Functional units
+│   │   mul.v, div.v    Functional units
 │   └── defines.vh           Shared definitions
 ├── flist/                   File lists
 ├── tb/                      Test benches

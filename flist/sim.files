@@ -14,8 +14,7 @@ ${PROJECT_ROOT}/rtl/branch.v
 ${PROJECT_ROOT}/rtl/bru_defs.v 
 ${PROJECT_ROOT}/rtl/defines.vh 
 ${PROJECT_ROOT}/rtl/c7bcore.v 
-${PROJECT_ROOT}/rtl/mul32x32.v 
-${PROJECT_ROOT}/rtl/mul64x64.v 
+${PROJECT_ROOT}/rtl/mul.v 
 ${PROJECT_ROOT}/rtl/models/swrvr_clib.v 
 ${PROJECT_ROOT}/rtl/models/swrvr_dlib.v 
 ${PROJECT_ROOT}/rtl/models/sram.v 

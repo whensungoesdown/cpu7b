@@ -1364,3 +1364,16 @@ fi
 echo ""
 cd ..
 
+
+
+cd test112_mul_pipe
+echo "test112_mul_pipe"
+if ./simulate.sh | grep "PASS\|RANDOM"; then
+	printf ""
+else
+	printf "Fail!\n"
+	exit
+fi
+echo ""
+cd ..
+

@@ -795,3 +795,11 @@ echo "test111_pg_stb_kseq"
 echo ""
 cd ..
 
+
+
+cd test112_mul_pipe
+echo "test112_mul_pipe"
+./clean.sh
+echo ""
+cd ..
+
