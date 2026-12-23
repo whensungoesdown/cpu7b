@@ -26,8 +26,10 @@ SOURCE_FILES_PARAMETER = $(addprefix --source=, $(SOURCE_FILES))
 
 ASSIGNMENT_FILES = top.qpf top.qsf 
 FAMILY = "Cyclone IV E"
-PART = EP4CE15F23C8
-BOARD = ac415pins
+#PART = EP4CE15F23C8
+#BOARD = ac415pins
+PART = EP4CE30F23C8
+BOARD = hseda_ep4ce30_v3.2_pins
 
 ###################################################################
 # Main Targets
