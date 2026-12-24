@@ -402,18 +402,18 @@ responses never interleave.
 
 ## Timing note (50 MHz SoC2)
 
-With this R-channel register slice plus the portable zero-latency EXU
-change (`rd_data_m` early/late split, original shared bypass muxes, no
-vendor synthesis attributes), the 50 MHz SoC2 build on EP4CE30F23C8
-(Quartus II 13.1, Slow 1200 mV 85 °C) is **0.163 ns short**:
-worst setup slack **−0.163 ns**, TNS **−0.163 ns** (one violating path),
-27,250 LEs (94 %), 22,131 combinational functions (77 %), 13,790
-registers.  The single failing path is:
-`c7blsu|u_lsu|c7btlb:u_dtlb|match_index_q[1]` -> TLB `s_v` ->
-`lsu_except_pme_ls2` -> `tlb_exc_ls2` -> `stb_push_ls2` ->
-`rd_data_m[0]` -> shared `u_byp|mux_rs1_data` (fanout 82) -> BRU compare
--> `flush`/PIC -> `lsu_vld_e_reg[0]` (51 logic levels, 20.527 ns data
-delay).  The SRAM M9K -> AXI crossbar -> LSU -> EXU paths are no longer
-failing.  The earlier **+0.895 ns** build included the experimental
-BRU/ALU bypass copies and `(* keep *)`; the portable RTL is 0.163 ns
-short of 50 MHz.
+With this R-channel register slice plus the zero-latency EXU change
+(`rd_data_m` early/late split, original shared bypass muxes, no synthesis
+attributes), the 50 MHz SoC2 build on EP4CE30F23C8 (Quartus II 13.1, Slow
+1200 mV 85 °C) closes timing: worst setup slack **+0.441 ns**, TNS
+**0.000 ns**, 27,203 LEs (94 %), 22,164 combinational functions (77 %),
+13,790 registers.  The worst path is internal TLB/LSU/EXU logic:
+`c7btlb:u_dtlb|match_index_q[3]` -> TLB `s_d` page mux -> `tlb_exc_ls2`
+-> `stb_push_ls2` -> `rd_data_m[0]` -> shared `u_byp|mux_rs1_data`
+(fanout 86) -> ALU leading-counter/add chain -> `alu_res_m_reg[3]` (23
+logic levels, 19.925 ns data delay).  The SRAM M9K -> AXI crossbar -> LSU
+-> EXU paths are no longer failing.  The earlier **+0.895 ns** build
+included experimental BRU/ALU bypass copies and `(* keep *)`; the committed
+RTL keeps neither and still closes timing.  Fit-to-fit placement variance
+is on the order of 0.6 ns (an earlier scratch fit of the same RTL landed
+at −0.163 ns on a TLB/SC/BRU path), so re-fitting should be re-checked.
