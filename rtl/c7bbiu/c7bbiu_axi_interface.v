@@ -217,67 +217,78 @@ module c7bbiu_axi_interface(
    assign biu_ext_ar_prot = arb_rd_prot_q;
 
 
-   // r channel
+   // r channel register slice
+   //
+   // Every accepted R beat (biu_ext_r_ready is always 1) is captured in
+   // flops and presented to the IFU/LSU/ICU requester one cycle later.
+   // The consumers never back-propagate ready, so a single register stage
+   // still sustains one beat per cycle on ICU bursts.
+   //
+   // rlast and the read-data valids/faults are qualified by the registered
+   // rvalid pulse, so the arbiter busy state (connected to axi_rdata_last)
+   // clears in the cycle the last beat is delivered internally.
 
    wire r_fin;
    assign r_fin = ext_biu_r_valid & biu_ext_r_ready;
 
    assign biu_ext_r_ready = 1'b1;
 
-   // now, r channel data not registered after received
+   wire        r_valid_q;
+   wire [63:0] r_data_q;
+   wire [3:0]  r_id_q;
+   wire        r_last_q;
+   wire [1:0]  r_resp_q;
 
-//   wire [38:0] r_in;
-//   wire [38:0] r_q;
-//
-//   assign r_in = {ext_biu_r_data,
-//	          ext_biu_r_id,
-//	          ext_biu_r_last,
-//	          ext_biu_r_resp
-//	          };
-//
-//   dffrle_s #(39) r_reg (
-//      .din   (r_in),
-//      .clk   (clk),
-//      .rst_l (resetn),
-//      .en    (ext_biu_r_valid),
-//      .q     (r_q), 
-//      .se(), .si(), .so());
-//	   
-//   wire [31:0] r_data_q;
-//   wire [3:0]  r_id_q;
-//   wire        r_last_q;
-//   wire [1:0]  r_resp_q;
-//
-//   assign { r_data_q,
-//            r_id_q,
-//	    r_last_q,
-//	    r_resp_q } = r_q;
-//
+   dffrl_ns #(1) r_valid_reg (
+      .din   (r_fin),
+      .clk   (clk),
+      .rst_l (resetn),
+      .q     (r_valid_q));
+
+   dffrl_ns #(1) r_last_reg (
+      .din   (r_fin & ext_biu_r_last),
+      .clk   (clk),
+      .rst_l (resetn),
+      .q     (r_last_q));
+
+   dffrle_ns #(64) r_data_reg (
+      .din   (ext_biu_r_data),
+      .rst_l (resetn),
+      .en    (r_fin),
+      .clk   (clk),
+      .q     (r_data_q));
+
+   dffrle_ns #(4) r_id_reg (
+      .din   (ext_biu_r_id),
+      .rst_l (resetn),
+      .en    (r_fin),
+      .clk   (clk),
+      .q     (r_id_q));
+
+   dffrle_ns #(2) r_resp_reg (
+      .din   (ext_biu_r_resp),
+      .rst_l (resetn),
+      .en    (r_fin),
+      .clk   (clk),
+      .q     (r_resp_q));
 
    wire rdata_val;
+   assign rdata_val = r_valid_q & ~(|r_resp_q); // rresp = 0 means no error
 
-   //assign rdata_val = r_fin & ext_biu_r_last
-   //                   & ~(|ext_biu_r_resp) // rresp should be 0 to indicate no error
-   //                   ;
-   assign rdata_val = r_fin 
-                      & ~(|ext_biu_r_resp) // rresp should be 0 to indicate no error
-                      ;
+   assign axi_rdata_ifu_val = rdata_val & r_last_q & (r_id_q == AXI_RID_IFU);
+   assign axi_rdata_lsu_val = rdata_val & r_last_q & (r_id_q == AXI_RID_LSU);
+   assign axi_rdata_icu_val = rdata_val & (r_id_q == AXI_RID_ICU);
 
-   assign axi_rdata_ifu_val = rdata_val & axi_rdata_last & (ext_biu_r_id == AXI_RID_IFU);
-   assign axi_rdata_lsu_val = rdata_val & axi_rdata_last & (ext_biu_r_id == AXI_RID_LSU);
-   assign axi_rdata_icu_val = rdata_val & (ext_biu_r_id == AXI_RID_ICU);
+   assign axi_rdata = r_data_q;
+   assign axi_rdata_last = r_last_q;
 
-   assign axi_rdata = ext_biu_r_data;
+   assign axi_rdata_ifu_fault = r_valid_q & (r_id_q == AXI_RID_IFU) & (|r_resp_q);
+   assign axi_rdata_lsu_fault = r_valid_q & (r_id_q == AXI_RID_LSU) & (|r_resp_q);
+   assign axi_rdata_icu_fault = r_valid_q & (r_id_q == AXI_RID_ICU) & (|r_resp_q);
 
-   assign axi_rdata_last = ext_biu_r_last;
-
-   assign axi_rdata_ifu_fault = (ext_biu_r_id == AXI_RID_IFU) & (|ext_biu_r_resp);
-   assign axi_rdata_lsu_fault = (ext_biu_r_id == AXI_RID_LSU) & (|ext_biu_r_resp);
-   assign axi_rdata_icu_fault = (ext_biu_r_id == AXI_RID_ICU) & (|ext_biu_r_resp);
-
-   assign axi_rdata_ifu_fault_code = ext_biu_r_resp;
-   assign axi_rdata_lsu_fault_code = ext_biu_r_resp;
-   assign axi_rdata_icu_fault_code = ext_biu_r_resp;
+   assign axi_rdata_ifu_fault_code = r_resp_q;
+   assign axi_rdata_lsu_fault_code = r_resp_q;
+   assign axi_rdata_icu_fault_code = r_resp_q;
 
    ///////////////////////
    // aw channel

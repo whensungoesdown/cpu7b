@@ -184,7 +184,9 @@ module c7bbiu(
       .arb_rd_lock                     (arb_rd_lock),
       .arb_rd_cache                    (arb_rd_cache),
       .arb_rd_prot                     (arb_rd_prot),
-      .ext_biu_r_last                  (ext_biu_r_last)
+      // Use the registered R-channel last pulse from the AXI interface so
+      // busy_q clears when the last beat is delivered internally.
+      .ext_biu_r_last                  (axi_rdata_last)
    );
 
 

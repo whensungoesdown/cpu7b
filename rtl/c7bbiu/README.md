@@ -5,9 +5,11 @@ data, 4-bit IDs). It serves three read requesters (ICU linefill, LSU
 load, IFU uncached fetch) and one write requester (LSU store). A
 combinational fixed-priority arbiter picks one read at a time, and only
 one read transaction is in flight. AR, AW and W each have one output
-register slice. R and B responses are not registered: they are decoded
-by ID and passed straight to the requesters. `rready` and `bready` are
-tied to 1.
+register slice. The R channel has a one-cycle register slice: every
+accepted R beat is registered and decoded by ID, and the requesters see
+the data, valid, last and fault one cycle later. The B response is still
+combinational (decoded by ID without a register stage). `rready` and
+`bready` are tied to 1.
 
 ```
   IFU rd_req/addr --+
@@ -15,7 +17,7 @@ tied to 1.
   ICU req/addr/   --+   | c7bbiu      |---------->| c7bbiu_axi_interface |
       single            | _rd_arb     |<----------|                      |
   <-- *_rd_ack, icu_ack | LSU>IFU>ICU | ar_ready, |  AR slice ---------->|--> AR
-                        | busy_q      | r_last    |  R decode  <---------|<-- R
+                        | busy_q      | r_last    |  R slice + decode  <--|<-- R
                         +-------------+           |                      |
   LSU wr_aw_req,  ----->+-------------+ arb_wr_*  |  AW slice ---------->|--> AW
       wr_w_req, addr,   | c7bbiu      |---------->|  W  slice ---------->|--> W
@@ -34,7 +36,7 @@ tied to 1.
 | `c7bbiu.v` | `c7bbiu` | Top: instantiates the arbiters and the AXI interface, fans R/B results out to IFU, LSU and ICU |
 | `c7bbiu_rd_arb.v` | `c7bbiu_rd_arb` | Read arbiter: priority LSU > IFU > ICU, `busy_q` (single outstanding read), AR payload per requester |
 | `c7bbiu_wr_arb.v` | `c7bbiu_wr_arb` | Write arbiter with one requester (LSU): AW/W payload and acks |
-| `c7bbiu_axi_interface.v` | `c7bbiu_axi_interface` | AR/AW/W register slices, R and B decode into per-requester valid/fault |
+| `c7bbiu_axi_interface.v` | `c7bbiu_axi_interface` | AR/AW/W register slices, R register slice and B decode into per-requester valid/fault |
 | `axi_types.v` | | `localparam`s (`` `include``d in the sub-modules): AXI IDs, sizes, burst types |
 
 Flops come from `models/swrvr_clib.v`: `dffrl_ns` (synchronous
@@ -54,13 +56,16 @@ biu_lsu_rd_ack = axi_ar_ready & lsu_select & ~busy_q;
 biu_icu_ack    = axi_ar_ready & icu_select & ~busy_q;
 arb_rd_val     = biu_ifu_rd_ack | biu_lsu_rd_ack | biu_icu_ack;
 
-busy_in        = (busy_q & ~ext_biu_r_last) | arb_rd_val;
+busy_in        = (busy_q & ~r_last_int) | arb_rd_val;
 ```
 
-The ack is combinational, in the same cycle as the request. `busy_q` is
-1 from the cycle after the ack up to and including the cycle in which
-`rlast` is seen. The next ack can come one cycle after `rlast`, so only
-one read is outstanding.
+The ack is combinational, in the same cycle as the request. `r_last_int`
+is the registered R-channel last pulse `axi_rdata_last` from the AXI
+interface (`c7bbiu.v` connects the arbiter's `ext_biu_r_last` input to
+`axi_rdata_last`). `busy_q` is 1 from the cycle after the ack up to and
+including the cycle in which the registered last beat is delivered
+internally. The next ack can come one cycle after that, so only one read
+is outstanding.
 
 AR payload (`c7bbiu_rd_arb.v:114-117`):
 
@@ -86,27 +91,44 @@ ar_enable        = axi_ar_ready & arb_rd_val;   // loads the 57-bit AR payload
 
 `arvalid` and the payload come out of flops one cycle after the ack.
 They are held until `arready`. AW and W use the same structure
-(`c7bbiu_axi_interface.v:309-437`).
+(`c7bbiu_axi_interface.v:294-450`).
 
-### R decode
+### R register slice and decode
 
 ```verilog
-biu_ext_r_ready   = 1'b1;
-rdata_val         = ext_biu_r_valid & biu_ext_r_ready & ~(|ext_biu_r_resp);
+biu_ext_r_ready = 1'b1;
+r_fin           = ext_biu_r_valid & biu_ext_r_ready;
 
-axi_rdata_ifu_val = rdata_val & ext_biu_r_last & (ext_biu_r_id == AXI_RID_IFU);
-axi_rdata_lsu_val = rdata_val & ext_biu_r_last & (ext_biu_r_id == AXI_RID_LSU);
-axi_rdata_icu_val = rdata_val &                  (ext_biu_r_id == AXI_RID_ICU);
+// registered on every accepted beat
+r_valid_q <= r_fin;
+r_last_q  <= r_fin & ext_biu_r_last;
+r_data_q  <= ext_biu_r_data;   // enabled by r_fin
+r_id_q    <= ext_biu_r_id;     // enabled by r_fin
+r_resp_q  <= ext_biu_r_resp;   // enabled by r_fin
 
-axi_rdata         = ext_biu_r_data;   // shared by IFU, LSU, ICU
-axi_rdata_last    = ext_biu_r_last;   // -> biu_icu_data_last
+rdata_val         = r_valid_q & ~(|r_resp_q);
 
-axi_rdata_*_fault      = (ext_biu_r_id == AXI_RID_*) & (|ext_biu_r_resp);
-axi_rdata_*_fault_code = ext_biu_r_resp;
+axi_rdata_ifu_val = rdata_val & r_last_q & (r_id_q == AXI_RID_IFU);
+axi_rdata_lsu_val = rdata_val & r_last_q & (r_id_q == AXI_RID_LSU);
+axi_rdata_icu_val = rdata_val &            (r_id_q == AXI_RID_ICU);
+
+axi_rdata         = r_data_q;   // shared by IFU, LSU, ICU
+axi_rdata_last    = r_last_q;   // registered last pulse -> biu_icu_data_last
+
+axi_rdata_*_fault      = r_valid_q & (r_id_q == AXI_RID_*) & (|r_resp_q);
+axi_rdata_*_fault_code = r_resp_q;
 ```
 
-IFU/LSU data valid needs `rlast`. ICU data valid fires on every beat.
-`biu_*_data` is `rdata` in the same cycle.
+The AXI R channel is captured in a one-cycle register slice: `rready` is
+always 1, the requesters never back-pressure, and a single register stage
+sustains one beat per cycle on ICU bursts. The requesters see each beat
+(data, valid, last and fault) one cycle after the external R handshake.
+
+IFU/LSU data valid needs `r_last_q`. ICU data valid fires on every beat.
+`r_last_q` is a one-cycle pulse captured from `r_fin & ext_biu_r_last`;
+read faults are qualified by the registered `r_valid_q` pulse, so an
+invalid cycle with non-zero `rid`/`rresp` does not raise a fault.
+`biu_*_data` is `r_data_q` in the cycle `biu_*_data_valid` is high.
 
 ## Write path
 
@@ -154,43 +176,48 @@ axi_write_lsu_fault_code = ext_biu_b_resp;
 
 The slave latencies below (ready in the first cycle that valid is up,
 first R beat two cycles after the AR handshake) are example values. The
-BIU-side behaviour follows from the equations above.
+BIU-side behaviour follows from the equations above; remember that the
+internal `biu_*_data_valid` / `biu_icu_data_last` / fault outputs are one
+cycle behind the external R handshake, and the arbiter's busy state
+clears from the registered last pulse.
 
 ### Timeline: ICU linefill (single = 0)
 
 ```
-cycle               t     t+1    t+2    t+3    t+4    t+5    t+6    t+7
-icu_biu_req         1     0      0      0      0      0      0      0
-biu_icu_ack         1     0      0      0      0      0      0      0
-busy_q              0     1      1      1      1      1      1      0
-arvalid             0     1      0      0      0      0      0      0
-arready             x     1      x      x      x      x      x      x
-arid/arlen/arburst  -     2/3/INCR -    -      -      -      -      -
-rvalid (rid=2)      0     0      0      1      1      1      1      0
-rlast               0     0      0      0      0      0      1      0
-biu_icu_data_valid  0     0      0      1      1      1      1      0
-biu_icu_data_last   0     0      0      0      0      0      1      0
+cycle               t     t+1    t+2    t+3    t+4    t+5    t+6    t+7    t+8
+icu_biu_req         1     0      0      0      0      0      0      0      0
+biu_icu_ack         1     0      0      0      0      0      0      0      0
+busy_q              0     1      1      1      1      1      1      1      0
+arvalid             0     1      0      0      0      0      0      0      0
+arready             x     1      x      x      x      x      x      x      x
+arid/arlen/arburst  -     2/3/INCR -    -      -      -      -      -      -
+rvalid (rid=2)      0     0      0      1      1      1      1      0      0
+rlast               0     0      0      0      0      0      1      0      0
+biu_icu_data_valid  0     0      0      0      1      1      1      1      0
+biu_icu_data_last   0     0      0      0      0      0      0      1      0
 ```
 
 - t: request and ack in the same cycle. `ar_enable` loads the AR payload.
 - t+1: `arvalid` out of the flop. If `arready` were 0, `arvalid` and the
   payload would hold and `axi_ar_ready` would be 0.
-- t+3..t+6: each beat goes straight through to the ICU.
-- t+6: `rlast` clears `busy_in`. At t+7 `busy_q`=0 and a new read can be
-  acked.
+- t+3..t+6: external R beats are accepted and captured in the R slice.
+- t+4..t+7: registered beats go out to the ICU; t+7 carries the registered
+  last pulse.
+- t+7: the registered last pulse clears `busy_in`. At t+8 `busy_q`=0 and
+  a new read can be acked.
 
 ### Timeline: LSU single read
 
 ```
-cycle               t     t+1    t+2    t+3    t+4
-lsu_biu_rd_req      1     0      0      0      0
-biu_lsu_rd_ack      1     0      0      0      0
-busy_q              0     1      1      1      0
-arvalid             0     1      0      0      0      (arid=1, arlen=0, arsize=8 B)
-arready             x     1      x      x      x
-rvalid/rlast (rid=1) 0    0      0      1/1    0
-biu_lsu_data_valid  0     0      0      1      0
-biu_lsu_data        -     -      -      rdata  -
+cycle               t     t+1    t+2    t+3    t+4    t+5
+lsu_biu_rd_req      1     0      0      0      0      0
+biu_lsu_rd_ack      1     0      0      0      0      0
+busy_q              0     1      1      1      1      0
+arvalid             0     1      0      0      0      0      (arid=1, arlen=0, arsize=8 B)
+arready             x     1      x      x      x      x
+rvalid/rlast (rid=1) 0    0      0      1/1    0      0
+biu_lsu_data_valid  0     0      0      0      1      0
+biu_lsu_data        -     -      -      -      rdata  -
 ```
 
 ### Timeline: uncached IFU read
@@ -200,13 +227,13 @@ names are used. `c7b.v:261` marks the port "for ifu uncache fetch, not
 used yet".
 
 ```
-cycle                  t     t+1    t+2    t+3    t+4
-ifu_biu_rd_req         1     0      0      0      0      (lsu_biu_rd_req=0)
-biu_ifu_rd_ack         1     0      0      0      0
-busy_q                 0     1      1      1      0
-arvalid                0     1      0      0      0      (arid=0, arlen=0)
-rvalid/rlast (rid=0)   0     0      0      1/1    0
-biu_ifu_data_valid     0     0      0      1      0
+cycle                  t     t+1    t+2    t+3    t+4    t+5
+ifu_biu_rd_req         1     0      0      0      0      0      (lsu_biu_rd_req=0)
+biu_ifu_rd_ack         1     0      0      0      0      0
+busy_q                 0     1      1      1      1      0
+arvalid                0     1      0      0      0      0      (arid=0, arlen=0)
+rvalid/rlast (rid=0)   0     0      0      1/1    0      0
+biu_ifu_data_valid     0     0      0      0      1      0
 ```
 
 ### Timeline: LSU write (AW, W, B)
@@ -231,21 +258,23 @@ biu_lsu_write_done     0     0      0      1      0
 ### Timeline: ICU and LSU request in the same cycle
 
 ```
-cycle             t     t+1    t+2    t+3    t+4    t+5    ...    t+n    t+n+1
-lsu_biu_rd_req    1     0      0      0      0      0             0      0
-icu_biu_req       1     1      1      1      1      0             0      0
-busy_q            0     1      1      1      0      1             1      0
-biu_lsu_rd_ack    1     0      0      0      0      0             0      0
-biu_icu_ack       0     0      0      0      1      0             0      0
-arvalid / arid    0     1/1    0      0      0      1/2           0      0
-rvalid/rlast/rid  0     0      0      1/1/1  0      0      beats  1/1/2  0
+cycle             t     t+1    t+2    t+3    t+4    t+5    t+6    ...    t+n+1  t+n+2
+lsu_biu_rd_req    1     0      0      0      0      0      0             0      0
+icu_biu_req       1     1      1      1      1      1      0             0      0
+busy_q            0     1      1      1      1      0      1             1      0
+biu_lsu_rd_ack    1     0      0      0      0      0      0             0      0
+biu_icu_ack       0     0      0      0      0      1      0             0      0
+arvalid / arid    0     1/1    0      0      0      0      1/2           0      0
+rvalid/rlast/rid  0     0      0      1/1/1  0      0      0      beats  1/1/2  0
 ```
 
 - t: `lsu_select`=1 forces `icu_select`=0, so the LSU wins.
-- t+1..t+3: `busy_q`=1 blocks every ack, even though `axi_ar_ready` is 1
+- t+1..t+4: `busy_q`=1 blocks every ack, even though `axi_ar_ready` is 1
   again from t+2.
-- t+4: `busy_q`=0 and the ICU is still requesting, so the ICU is acked.
-  If the LSU or IFU also requested at t+4, it would win again because
+- t+4: the registered LSU last beat is delivered; at the end of t+4
+  `busy_q` clears.
+- t+5: `busy_q`=0 and the ICU is still requesting, so the ICU is acked.
+  If the LSU or IFU also requested at t+5, it would win again because
   the priority is fixed.
 
 ### Timeline: error responses
@@ -256,28 +285,28 @@ raises the requester's fault with `fault_code` = resp.
 LSU read with SLVERR:
 
 ```
-cycle                     t+3
-rvalid/rlast/rid/rresp    1/1/1/2'b10
-biu_lsu_data_valid        0
-biu_lsu_fault/fault_code  1/2'b10
-busy_in                   0       (busy_q clears at t+4)
+cycle                     t+3              t+4
+rvalid/rlast/rid/rresp    1/1/1/2'b10      0
+biu_lsu_data_valid        0                0
+biu_lsu_fault/fault_code  -                1/2'b10
+busy_in                   -                0       (busy_q clears at t+5)
 ```
 
 ICU linefill with an error on the second beat:
 
 ```
-cycle               t+3    t+4    t+5    t+6    t+7
-rvalid (rid=2)      1      1      1      1      0
-rresp               00     10     00     00     -
-rlast               0      0      0      1      0
-biu_icu_data_valid  1      0      1      1      0
-biu_icu_fault       0      1      0      0      0
-busy_q              1      1      1      1      0
+cycle               t+3    t+4    t+5    t+6    t+7    t+8
+rvalid (rid=2)      1      1      1      1      0      0
+rresp               00     10     00     00     -      -
+rlast               0      0      0      1      0      0
+biu_icu_data_valid  0      1      0      1      1      0
+biu_icu_fault       0      0      1      0      0      0
+busy_q              1      1      1      1      1      0
 ```
 
-- The BIU does not end the burst early. `busy_q` still waits for `rlast`
-  and later beats are still forwarded. The ICU ends its linefill on
-  `biu_icu_fault` (`c7bicu/c7bicu.v:224-225`).
+- The BIU does not end the burst early. `busy_q` still waits for the
+  registered last pulse and later beats are still forwarded. The ICU ends
+  its linefill on `biu_icu_fault` (`c7bicu/c7bicu.v:224-225`).
 - LSU write with `bresp` != 0 (bid=1): `biu_lsu_write_done`=0,
   `biu_lsu_write_fault`=1, `biu_lsu_write_fault_code`=`bresp`.
 
@@ -315,10 +344,10 @@ responses never interleave.
 | `icu_biu_req` / `icu_biu_addr[31:3]` / `icu_biu_single` | in | Linefill (4-beat INCR) or single-beat read |
 | `biu_icu_ack` | out | Request accepted |
 | `biu_icu_data_valid` / `biu_icu_data` | out | Every beat with rid=2, rresp=0 |
-| `biu_icu_data_last` | out | Raw `rlast` (not qualified) |
+| `biu_icu_data_last` | out | Registered last pulse, one cycle after the accepted last beat (not qualified by data valid/error) |
 | `biu_icu_fault` / `biu_icu_fault_code` | out | rid=2 with rresp != 0 |
 | `biu_ext_ar_*` / `ext_biu_ar_ready` | out/in | AXI AR (registered) |
-| `ext_biu_r_*` / `biu_ext_r_ready` | in/out | AXI R, `rready`=1 |
+| `ext_biu_r_*` / `biu_ext_r_ready` | in/out | AXI R input, captured in the register slice; `rready`=1; requesters see each beat one cycle later |
 | `biu_ext_aw_*` / `ext_biu_aw_ready` | out/in | AXI AW (registered) |
 | `biu_ext_w_*` / `ext_biu_w_ready` | out/in | AXI W with WID (registered) |
 | `ext_biu_b_*` / `biu_ext_b_ready` | in/out | AXI B, `bready`=1 |
@@ -326,21 +355,21 @@ responses never interleave.
 ## Notes / limitations
 
 1. Only one read is outstanding. `busy_q` blocks all read acks from the
-   ack until `rlast` (`c7bbiu_rd_arb.v:61,98-100`).
-2. Fault outputs only decode `rid`/`rresp` and `bid`/`bresp`. They do
-   not check `rvalid`/`bvalid` (`c7bbiu_axi_interface.v:274-276,449`).
-   A non-zero resp driven while valid is low raises a fault. IFU uses
-   ID 0, so an idle bus with `rid`=0 and `rresp`!=0 raises
-   `biu_ifu_fault`.
-3. `rlast` is not qualified by `rvalid`. `busy_in` uses raw
-   `ext_biu_r_last` (`c7bbiu_rd_arb.v:61`), and `biu_icu_data_last` is
-   raw `rlast` (`c7bbiu_axi_interface.v:272`, `c7bbiu.v:364`). The ICU
-   compensates with `biu_icu_data_last & biu_icu_data_valid`
-   (`c7bicu/c7bicu.v:66-67`). `busy_q` is not qualified. It also does
-   not check `rid`, which only works because one read is outstanding.
+   ack until the registered internal last pulse (`axi_rdata_last`, from
+   the R register slice) is delivered (`c7bbiu_rd_arb.v:61,98-100`).
+2. Read fault outputs are qualified by the registered `r_valid_q` pulse.
+   Write fault (`axi_write_lsu_fault`) still decodes `bid`/`bresp`
+   without checking `bvalid`; a non-zero `bresp` with `bid`=1 on an
+   invalid cycle raises a write fault.
+3. `r_last_q` is a registered pulse captured from
+   `r_fin & ext_biu_r_last`, so it is aligned with the registered R beat.
+   It is not qualified by `rresp`, so an error on the last beat still
+   produces `biu_icu_data_last`, but `biu_icu_data_valid` is suppressed.
+   `busy_q` uses this registered pulse and does not check `rid`, which
+   only works because one read is outstanding.
 4. An error beat does not end a burst. It only suppresses that beat's
-   data valid and raises fault, and `busy_q` still waits for `rlast`
-   (`c7bbiu_axi_interface.v:262-268`).
+   data valid and raises fault, and `busy_q` still waits for the
+   registered last pulse.
 5. `lsu_biu_wr_w_req` is unused. The AW and W acks and payloads are all
    gated by `lsu_biu_wr_aw_req` (`c7bbiu_wr_arb.v:160,178,181`). In
    `c7b.v` both requests are the same signal, so this has no effect
@@ -350,7 +379,7 @@ responses never interleave.
    used. If W is stalled (`axi_w_ready`=0) while AW is free, the LSU sees
    an ack and drops the request. The AW goes out, but the W beat for
    that store is never loaded (`w_enable`=0,
-   `c7bbiu_axi_interface.v:401`).
+   `c7bbiu_axi_interface.v:412`).
 7. Writes have no outstanding tracking. A new write is accepted while
    earlier B responses are pending. A request held high after the ack
    issues a duplicate write (`c7bbiu_wr_arb.v:180-184`). The BIU does
@@ -361,9 +390,30 @@ responses never interleave.
    transfers use burst type `2'b00` (FIXED).
 9. The priority is fixed (LSU > IFU > ICU, `c7bbiu_rd_arb.v:44-51`).
    Back-to-back LSU/IFU requests can starve the ICU.
-10. `rdata`, `rlast`, `rresp` and `bresp` reach the requesters without a
-    register stage (`c7bbiu_axi_interface.v:227`).
+10. The R channel has a one-cycle register slice (one beat per cycle,
+    always ready, no back-pressure to the AXI slave). Reads therefore see
+    one extra cycle of latency compared with the old combinational R
+    path. The B response (`bid`/`bresp`) still reaches the requester
+    without a register stage.
 11. The comment at `c7bbiu_axi_interface.v:190-194` says the AR payload
     is buffered for one cycle only ("WRONG!"). The register is enabled by
     `ar_enable = axi_ar_ready & arb_rd_val`, so it holds while `arvalid`
     is stalled. The comment is out of date.
+
+## Timing note (50 MHz SoC2)
+
+With this R-channel register slice plus the portable zero-latency EXU
+change (`rd_data_m` early/late split, original shared bypass muxes, no
+vendor synthesis attributes), the 50 MHz SoC2 build on EP4CE30F23C8
+(Quartus II 13.1, Slow 1200 mV 85 °C) is **0.163 ns short**:
+worst setup slack **−0.163 ns**, TNS **−0.163 ns** (one violating path),
+27,250 LEs (94 %), 22,131 combinational functions (77 %), 13,790
+registers.  The single failing path is:
+`c7blsu|u_lsu|c7btlb:u_dtlb|match_index_q[1]` -> TLB `s_v` ->
+`lsu_except_pme_ls2` -> `tlb_exc_ls2` -> `stb_push_ls2` ->
+`rd_data_m[0]` -> shared `u_byp|mux_rs1_data` (fanout 82) -> BRU compare
+-> `flush`/PIC -> `lsu_vld_e_reg[0]` (51 logic levels, 20.527 ns data
+delay).  The SRAM M9K -> AXI crossbar -> LSU -> EXU paths are no longer
+failing.  The earlier **+0.895 ns** build included the experimental
+BRU/ALU bypass copies and `(* keep *)`; the portable RTL is 0.163 ns
+short of 50 MHz.

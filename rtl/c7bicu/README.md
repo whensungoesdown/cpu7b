@@ -148,7 +148,10 @@ assign biu_rd_busy  = lf_inprog_q;
 ```
 
 The burst starts at word 0 of the line; the BIU returns 4 beats
-(`biu_icu_data_valid`), the last one with `biu_icu_data_last`.
+(`biu_icu_data_valid`), the last one with `biu_icu_data_last`. The BIU
+registers the R channel, so the beats appear one cycle after the
+external AXI R handshakes; the example positions below shift by that
+cycle.
 
 Each beat is written in the same cycle to:
 
